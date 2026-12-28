@@ -1,9 +1,3 @@
-/* bench/microbench.c — time one matmul call per shape
- * build: make bench-micro  (runs ./bench/bench-micro), or:
- *   gcc -O3 -march=native -fopenmp -Iinclude -o bench/bench-micro
- *       bench/microbench.c src/model.c -lm
- * run: ./bench/bench-micro model.bin
- */
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
