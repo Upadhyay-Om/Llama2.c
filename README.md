@@ -1,16 +1,20 @@
 # llama2.c_mine
 
-A from-scratch C inference engine for Llama-2-style checkpoints, forked from
-[karpathy/llama2.c](https://github.com/karpathy/llama2.c) (MIT). CPU-only, small,
-and built as a benchmark-driven optimization playground.
+A modular refactor of [karpathy/llama2.c](https://github.com/karpathy/llama2.c) (MIT) in C.
+CPU-only, small, and built as a benchmark-driven optimization playground.
 
 > **Baseline (stories15M, 6 threads):** **437.7 decode tok/s** · **452.5 prefill tok/s** · **11.06 ms TTFT** · **2.28 ms/token TPOT**
+
+> **After `#pragma omp simd reduction(+:val)` in `matmul` (5-run medians):** **6 threads: 471.1 decode tok/s** (baseline 437.7) · **1 thread: 219.5 decode tok/s** (baseline 98.6)
 
 ## Benchmarks
 
 Prompt `"Once upon a time"` (5 tokens), `n_gen = 64`, greedy sampling (temp `0`, top-p `1`, seed `42`).
 All weights are fp32 (no quantization yet). Values are medians of 5 sequential runs per configuration;
 decode min–max is across those 5 runs. Full protocol in [Benchmark methodology](#benchmark-methodology).
+
+**Limitations:** prefill and TTFT use only a 5-token prompt, and decode covers only
+positions 5–67, so longer runs may be slower.
 
 ### stories15M.bin
 
@@ -23,11 +27,11 @@ decode min–max is across those 5 runs. Full protocol in [Benchmark methodology
 | 12 | 286.8 | 17.46 | 312.4 | 290.4–337.2 | 3.20 | 214.07 | 299.0 | 322.3 |
 
 **What this shows:** 6 threads is fastest, mapping one OpenMP thread to each of the
-6 physical cores (`OMP_PLACES=cores`). Four threads leaves bandwidth unused; 8 and 12
-threads add SMT siblings and barrier overhead and get slower. Decode is
-memory-bandwidth bound: streaming ~60 MB of fp32 weights per token at ~438 tok/s is
-~26 GB/s effective DRAM traffic. Variance is real on this shared host (powersave
-governor, fluctuating background load); compare medians, not single runs.
+6 physical cores (`OMP_PLACES=cores`). Possible causes for the scaling shape include
+unused bandwidth at 4 threads and SMT contention or barrier overhead at 8 and 12
+threads. Effective weight reads are about 26-27 GB/s at 6 threads. Whether memory or
+the kernel is the limit is not yet confirmed. Variance is real on this shared host
+(powersave governor, fluctuating background load); compare medians, not single runs.
 
 ### stories42M.bin
 
@@ -39,11 +43,12 @@ governor, fluctuating background load); compare medians, not single runs.
 | 8 | 133.2 | 37.55 | 136.0 | 117.9–139.7 | 7.35 | 493.97 | 129.6 | 139.7 |
 | 12 | 142.7 | 35.06 | 123.3 | 55.1–143.2 | 8.11 | 549.12 | 116.5 | 125.7 |
 
-**What this shows:** The same shape as stories15M, with an even larger gap at 8/12
-threads. Streaming ~168 MB of fp32 weights at ~163 tok/s is again ~27 GB/s effective
-bandwidth — the same DRAM ceiling, confirming decode is bandwidth-bound rather than
-compute-bound. The 12-thread row includes a 55.1 tok/s outlier during a host-load spike
-(load average ~5.8), widening its min–max; its median is still below 6 threads.
+**What this shows:** The same shape as stories15M, with a larger drop at 8 threads.
+Possible causes include SMT contention or barrier overhead at those thread counts.
+Effective weight reads are about 26-27 GB/s at 6 threads. Whether memory or the kernel
+is the limit is not yet confirmed. The 12-thread row includes a 55.1 tok/s outlier
+during a host-load spike (load average ~5.8), widening its min–max; its median is still
+below 6 threads.
 
 ### Test environment
 
@@ -75,7 +80,6 @@ compute-bound. The 12-thread row includes a 55.1 tok/s outlier during a host-loa
 │   ├── bench.c       # end-to-end benchmark (TTFT, prefill, decode, TPOT, e2e)
 │   ├── microbench.c  # per-shape matmul microbenchmark
 │   └── compat.h      # prototype shim for bench builds
-├── to_do.md          # optimization roadmap and per-commit protocol
 ├── stories15M.bin    # model checkpoint (download separately)
 ├── stories42M.bin    # model checkpoint (download separately)
 ├── tokenizer.bin     # tokenizer (download separately)
@@ -83,7 +87,7 @@ compute-bound. The 12-thread row includes a 55.1 tok/s outlier during a host-loa
 ```
 
 Build artifacts (`run`, `bench/bench`, `bench/bench-micro`) and model files are not
-tracked in git. The HTML files in the working tree are unrelated local notes.
+tracked in git.
 
 ## Setup
 
@@ -159,13 +163,20 @@ OMP_NUM_THREADS=6 OMP_PROC_BIND=close OMP_PLACES=cores \
 - ~230 MB disk for `stories15M.bin` + `stories42M.bin` + `tokenizer.bin`
 - Model files in llama2.c `.bin` format and matching Llama 2 tokenizer
 
-## Optimization roadmap
+## Planned optimizations
 
-See [`to_do.md`](to_do.md) for the active roadmap and per-commit protocol (parity check,
-benchmark numbers, notes): compiler flags/OpenMP, RoPE tables, fp16/Q8_0/Q4_K
-quantization, KV-cache quantization, SIMD matmul, threadpool tuning, matmul fusion,
-batched prefill, flash attention, speculative decoding, prefix caching, and continuous
-batching.
+- Compiler flags/OpenMP
+- RoPE tables
+- fp16 / Q8_0 / Q4_K quantization
+- KV-cache quantization
+- SIMD matmul
+- Threadpool tuning
+- Matmul fusion
+- Batched prefill
+- Flash attention
+- Speculative decoding
+- Prefix caching
+- Continuous batching
 
 ## Attribution and license
 
