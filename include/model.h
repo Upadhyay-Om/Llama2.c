@@ -58,9 +58,25 @@ typedef struct {
     ssize_t file_size; // size of the checkpoint file in bytes
 } Transformer;
 
+typedef struct
+{
+    double norm_s;
+    double qkv_s;
+    double rope_s;
+    double attention_s;
+    double wo_s;
+    double ffn_s;
+    double final_s;
+} ForwardProfile;
+
+#ifdef PROFILE
+void reset_forward_profile(ForwardProfile *p);
+void print_forward_profile(const ForwardProfile *p, int n_forwards);
+#endif
+
 void build_transformer(Transformer *t, char *checkpoint_path);
 void free_transformer(Transformer *t);
-float* forward(Transformer *transformer, int token, int pos);
+float* forward(Transformer *transformer, int token, int pos, ForwardProfile *f);
 void rmsnorm(float *o, float *x, float *weight, int size);
 void softmax(float *x, int size);
 void matmul(float *xout, float *x, float *w, int n, int d);

@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 void encode(Tokenizer* tokenizer, char* text, int8_t bos, int8_t eos, int* tokens, int* n_tokens);
-float* forward(Transformer* transformer, int token, int pos);
+float* forward(Transformer* transformer, int token, int pos, ForwardProfile *f);
 int sample(Sampler* s, float* logits);
 char* decode(Tokenizer* t, int prev_token, int token);
 void safe_printf(char *piece);
@@ -31,7 +31,7 @@ void generate(Transformer *transformer, Tokenizer *tokenizer, Sampler *sampler, 
     int pos = 0;     
     while (pos < steps) {
 
-        float* logits = forward(transformer, token, pos);
+        float* logits = forward(transformer, token, pos, NULL);
 
         if (pos < num_prompt_tokens - 1) {
             next = prompt_tokens[pos + 1];
@@ -139,7 +139,7 @@ void chat(Transformer *transformer, Tokenizer *tokenizer, Sampler *sampler,
         if (token == 2) { user_turn = 1; }
 
         // forward the transformer to get logits for the next token
-        float* logits = forward(transformer, token, pos);
+        float* logits = forward(transformer, token, pos, NULL);
         next = sample(sampler, logits);
         pos++;
 

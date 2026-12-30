@@ -10,6 +10,38 @@
 #include <unistd.h>
 #include "../include/model.h"
 
+#ifdef PROFILE
+double now_ms(void);
+
+void reset_forward_profile(ForwardProfile *p) {
+    if (p) {
+        memset(p, 0, sizeof(*p));
+    }
+}
+
+void print_forward_profile(const ForwardProfile *p, int n_forwards) {
+    if (!p || n_forwards <= 0) {
+        printf("forward profile: no data\n");
+        return;
+    }
+
+    double total = p->norm_s + p->qkv_s + p->rope_s + p->attention_s
+                 + p->wo_s + p->ffn_s + p->final_s;
+    double scale_ms = 1000.0 / (double)n_forwards;
+    double scale_pct = total > 0.0 ? 100.0 / total : 0.0;
+
+    printf("forward profile (%d forwards):\n", n_forwards);
+    printf("  %-10s %10s %8s\n", "stage", "ms/fwd", "% total");
+    printf("  %-10s %10.4f %7.1f%%\n", "norm",      p->norm_s      * scale_ms, p->norm_s      * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "qkv",       p->qkv_s       * scale_ms, p->qkv_s       * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "rope",      p->rope_s      * scale_ms, p->rope_s      * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "attention", p->attention_s * scale_ms, p->attention_s * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "wo",        p->wo_s        * scale_ms, p->wo_s        * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "ffn",       p->ffn_s       * scale_ms, p->ffn_s       * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "final",     p->final_s     * scale_ms, p->final_s     * scale_pct);
+    printf("  %-10s %10.4f %7.1f%%\n", "total",     total          * scale_ms, total > 0.0 ? 100.0 : 0.0);
+}
+#endif
 
 void malloc_run_state(RunState* s,Config* p){
     int kv_dim = (p->dim * p->n_kv_heads) / p->n_heads;
@@ -178,8 +210,13 @@ void matmul(float* xout, float* x, float* w, int n, int d) {
     }
 }
 
-
-float* forward(Transformer* transformer, int token, int pos) {
+float *forward(Transformer *transformer, int token, int pos, ForwardProfile *f)
+{
+#ifdef PROFILE
+    double t = 0.0;
+#else
+    (void)f;
+#endif
 
     // a few convenience variables
     Config* p = &transformer->config;
@@ -199,8 +236,14 @@ float* forward(Transformer* transformer, int token, int pos) {
     // forward all the layers
     for(unsigned long long l = 0; l < (unsigned long long)p->n_layers; l++) {
 
+#ifdef PROFILE
+        if (f) t = now_ms();
+#endif
         // attention rmsnorm
         rmsnorm(s->xb, x, w->rms_att_weight + l*dim, dim);
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->norm_s += now - t; t = now; }
+#endif
 
         // key and value point to the kv cache
         int loff = l * p->seq_len * kv_dim; // kv cache layer offset for convenience
@@ -211,6 +254,9 @@ float* forward(Transformer* transformer, int token, int pos) {
         matmul(s->q, s->xb, w->wq + l*dim*dim, dim, dim);
         matmul(s->k, s->xb, w->wk + l*dim*kv_dim, dim, kv_dim);
         matmul(s->v, s->xb, w->wv + l*dim*kv_dim, dim, kv_dim);
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->qkv_s += now - t; t = now; }
+#endif
 
         // RoPE relative positional encoding: complex-valued rotate q and k in each head
         for (int i = 0; i < dim; i+=2) {
@@ -228,6 +274,9 @@ float* forward(Transformer* transformer, int token, int pos) {
                 vec[i+1] = v0 * fci + v1 * fcr;
             }
         }
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->rope_s += now - t; t = now; }
+#endif
 
         // multihead attention. iterate over all heads
         int h;
@@ -268,6 +317,9 @@ float* forward(Transformer* transformer, int token, int pos) {
                 }
             }
         }
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->attention_s += now - t; t = now; }
+#endif
 
         // final matmul to get the output of the attention
         matmul(s->xb2, s->xb, w->wo + l*dim*dim, dim, dim);
@@ -276,6 +328,9 @@ float* forward(Transformer* transformer, int token, int pos) {
         for (int i = 0; i < dim; i++) {
             x[i] += s->xb2[i];
         }
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->wo_s += now - t; t = now; }
+#endif
 
         // ffn rmsnorm
         rmsnorm(s->xb, x, w->rms_ffn_weight + l*dim, dim);
@@ -302,13 +357,21 @@ float* forward(Transformer* transformer, int token, int pos) {
         for (int i = 0; i < dim; i++) {
             x[i] += s->xb[i];
         }
+#ifdef PROFILE
+        if (f) { double now = now_ms(); f->ffn_s += now - t; t = now; }
+#endif
     }
 
+#ifdef PROFILE
+    if (f) t = now_ms();
+#endif
     // final rmsnorm
     rmsnorm(x, x, w->rms_final_weight, dim);
 
     // classifier into logits
     matmul(s->logits, x, w->wcls, p->dim, p->vocab_size);
+#ifdef PROFILE
+    if (f) { double now = now_ms(); f->final_s += now - t; }
+#endif
     return s->logits;
 }
-
