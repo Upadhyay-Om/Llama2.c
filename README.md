@@ -50,6 +50,36 @@ is the limit is not yet confirmed. The 12-thread row includes a 55.1 tok/s outli
 during a host-load spike (load average ~5.8), widening its min–max; its median is still
 below 6 threads.
 
+### Forward profiling
+
+Built with `make profile` (`-DPROFILE`) and run on `stories15M.bin` with the same
+prompt and `n_gen = 64` (68 timed forwards):
+
+```bash
+make profile
+OMP_NUM_THREADS=6 OMP_PROC_BIND=close OMP_PLACES=cores \
+  ./bench/bench-profile stories15M.bin tokenizer.bin "Once upon a time" 64
+```
+
+| Phase | 1 thread ms/fwd | 1T % | 6 threads ms/fwd | 6T % |
+|---|---:|---:|---:|---:|
+| norm (attention) | 0.0021 | 0.1% | 0.0023 | 0.1% |
+| qkv | 0.3087 | 9.7% | 0.2156 | 9.8% |
+| rope | 0.0162 | 0.5% | 0.0184 | 0.8% |
+| attention | 0.0648 | 2.0% | 0.0229 | 1.0% |
+| wo | 0.1012 | 3.2% | 0.0719 | 3.3% |
+| ffn | 0.8157 | 25.6% | 0.5759 | 26.3% |
+| final (rmsnorm + logits) | 1.8737 | 58.9% | 1.2865 | 58.6% |
+| **total per forward** | **3.1824** | **100.0%** | **2.1936** | **100.0%** |
+
+That 6-thread profile run reported decode **449.2 tok/s**, prefill **501.5 tok/s**,
+TTFT **9.98 ms**, TPOT **2.23 ms/token**, e2e **150.23 ms**, total **459.3 tok/s**.
+
+**What this shows:** matmul-dominated phases (`qkv` + `wo` + `ffn` + `final`) account
+for ~98% of forward time; `final` (the 32000-wide logits matmul) alone is ~59%.
+These are single-invocation timings, not 5-run medians, and profiling adds timer
+overhead; use them for relative phase attribution, not as headline throughput.
+
 ### Test environment
 
 | Item | Value |
@@ -67,7 +97,7 @@ below 6 threads.
 
 ```
 .
-├── makefile          # run, bench, bench-micro, clean
+├── makefile          # run, bench, bench-micro, profile, clean
 ├── include/          # model.h, tokenizer.h, sample.h
 ├── src/
 │   ├── main.c        # CLI entry point (generate / chat)
