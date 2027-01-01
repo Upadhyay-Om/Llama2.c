@@ -46,6 +46,9 @@ typedef struct {
     // kv cache
     float* key_cache;   // (layer, seq_len, dim)
     float* value_cache; // (layer, seq_len, dim)
+    // precomputed RoPE cos/sin: (seq_len, head_size / 2)
+    float* rope_cos;
+    float* rope_sin;
 } RunState;
 
 typedef struct {

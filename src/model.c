@@ -43,8 +43,25 @@ void print_forward_profile(const ForwardProfile *p, int n_forwards) {
 }
 #endif
 
+// Precompute RoPE cos/sin for each (position, pair-in-head) once at model load.
+// For pair k in a head: angle = pos * 10000^(-2k / head_size).
+static void build_rope_cache(RunState* s, const Config* p) {
+    int head_size = p->dim / p->n_heads;
+    int half = head_size / 2;
+
+    for (int pos = 0; pos < p->seq_len; pos++) {
+        for (int k = 0; k < half; k++) {
+            float freq = 1.0f / powf(10000.0f, (2.0f * k) / (float)head_size);
+            float angle = (float)pos * freq;
+            s->rope_cos[(size_t)pos * half + k] = cosf(angle);
+            s->rope_sin[(size_t)pos * half + k] = sinf(angle);
+        }
+    }
+}
+
 void malloc_run_state(RunState* s,Config* p){
     int kv_dim = (p->dim * p->n_kv_heads) / p->n_heads;
+    int rope_half = (p->dim / p->n_heads) / 2;
     s->x = calloc(p->dim, sizeof(float));
     s->xb = calloc(p->dim, sizeof(float));
     s->xb2 = calloc(p->dim, sizeof(float));
@@ -57,13 +74,16 @@ void malloc_run_state(RunState* s,Config* p){
     s->value_cache = calloc(p->n_layers * p->seq_len * kv_dim, sizeof(float));
     s->att = calloc(p->n_heads * p->seq_len, sizeof(float));
     s->logits = calloc(p->vocab_size, sizeof(float));
+    s->rope_cos = calloc((size_t)p->seq_len * rope_half, sizeof(float));
+    s->rope_sin = calloc((size_t)p->seq_len * rope_half, sizeof(float));
     // ensure all mallocs went fine
     if (!s->x || !s->xb || !s->xb2 || !s->hb || !s->hb2 || !s->q
-     || !s->key_cache || !s->value_cache || !s->att || !s->logits) {
+     || !s->key_cache || !s->value_cache || !s->att || !s->logits
+     || !s->rope_cos || !s->rope_sin) {
         fprintf(stderr, "malloc failed!\n");
         exit(EXIT_FAILURE);
     }
-
+    build_rope_cache(s, p);
 }
 
 void free_run_state(RunState* s){
@@ -77,6 +97,8 @@ void free_run_state(RunState* s){
     free(s->logits);
     free(s->key_cache);
     free(s->value_cache);
+    free(s->rope_cos);
+    free(s->rope_sin);
 }
 
 void memory_map_weights(TransformerWeights* t,Config* p,float* ptr,size_t shared_weights){
@@ -233,6 +255,11 @@ float *forward(Transformer *transformer, int token, int pos, ForwardProfile *f)
     float* content_row = w->token_embedding_table + token * dim;
     memcpy(x, content_row, dim*sizeof(*x));
 
+    // RoPE cos/sin for this position, precomputed per pair within a head
+    int rope_half = head_size / 2;
+    const float* rope_cos = s->rope_cos + (size_t)pos * rope_half;
+    const float* rope_sin = s->rope_sin + (size_t)pos * rope_half;
+
     // forward all the layers
     for(unsigned long long l = 0; l < (unsigned long long)p->n_layers; l++) {
 
@@ -260,11 +287,9 @@ float *forward(Transformer *transformer, int token, int pos, ForwardProfile *f)
 
         // RoPE relative positional encoding: complex-valued rotate q and k in each head
         for (int i = 0; i < dim; i+=2) {
-            int head_dim = i % head_size;
-            float freq = 1.0f / powf(10000.0f, head_dim / (float)head_size);
-            float val = pos * freq;
-            float fcr = cosf(val);
-            float fci = sinf(val);
+            int pair = (i % head_size) / 2;
+            float fcr = rope_cos[pair];
+            float fci = rope_sin[pair];
             int rotn = i < kv_dim ? 2 : 1; // how many vectors? 2 = q & k, 1 = q only
             for (int v = 0; v < rotn; v++) {
                 float* vec = v == 0 ? s->q : s->k; // the vector to rotate (query or key)
