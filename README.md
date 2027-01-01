@@ -7,6 +7,8 @@ CPU-only, small, and built as a benchmark-driven optimization playground.
 
 > **After `#pragma omp simd reduction(+:val)` in `matmul` (5-run medians):** **6 threads: 471.1 decode tok/s** (baseline 437.7) · **1 thread: 219.5 decode tok/s** (baseline 98.6)
 
+> **Optimization 2 — Precomputed RoPE sin/cos table (5-run medians):** **6 threads: 496.5 decode tok/s** (471.1 → 496.5) · **1 thread: 334.0 decode tok/s** · prefill **499.1 tok/s** · TTFT **10.03 ms**
+
 ## Benchmarks
 
 Prompt `"Once upon a time"` (5 tokens), `n_gen = 64`, greedy sampling (temp `0`, top-p `1`, seed `42`).
@@ -15,6 +17,18 @@ decode min–max is across those 5 runs. Full protocol in [Benchmark methodology
 
 **Limitations:** prefill and TTFT use only a 5-token prompt, and decode covers only
 positions 5–67, so longer runs may be slower.
+
+### Optimization log
+
+| # | Optimization | 6T decode tok/s | Profile / note | Parity |
+|---:|---|---:|---|---|
+| 0 | Baseline | 437.7 | final 58.6%, ffn 26.3%, qkv 9.8% | — |
+| 1 | `#pragma omp simd reduction` in `matmul` | 471.1 | 1T: 98.6 → 219.5 | output unchanged |
+| 2 | **Precomputed RoPE sin/cos table** | **496.5** | rope 0.0194 → 0.0026 ms/fwd (0.9% → 0.1%) | byte-identical greedy + sampled |
+
+1-thread medians are host-load sensitive across sessions (98.6 baseline → 219.5 →
+334.0 after optimization 2; in-session pre-opt-2 baseline measured 315.6); use the
+6-thread medians for optimization deltas.
 
 ### stories15M.bin
 
@@ -61,19 +75,20 @@ OMP_NUM_THREADS=6 OMP_PROC_BIND=close OMP_PLACES=cores \
   ./bench/bench-profile stories15M.bin tokenizer.bin "Once upon a time" 64
 ```
 
-| Phase | 1 thread ms/fwd | 1T % | 6 threads ms/fwd | 6T % |
-|---|---:|---:|---:|---:|
-| norm (attention) | 0.0021 | 0.1% | 0.0023 | 0.1% |
-| qkv | 0.3087 | 9.7% | 0.2156 | 9.8% |
-| rope | 0.0162 | 0.5% | 0.0184 | 0.8% |
-| attention | 0.0648 | 2.0% | 0.0229 | 1.0% |
-| wo | 0.1012 | 3.2% | 0.0719 | 3.3% |
-| ffn | 0.8157 | 25.6% | 0.5759 | 26.3% |
-| final (rmsnorm + logits) | 1.8737 | 58.9% | 1.2865 | 58.6% |
-| **total per forward** | **3.1824** | **100.0%** | **2.1936** | **100.0%** |
+| Phase | 6 threads ms/fwd | % total |
+|---|---:|---:|
+| norm (attention) | 0.0019 | 0.1% |
+| qkv | 0.1960 | 9.8% |
+| rope | 0.0026 | 0.1% |
+| attention | 0.0220 | 1.1% |
+| wo | 0.0661 | 3.3% |
+| ffn | 0.5274 | 26.4% |
+| final (rmsnorm + logits) | 1.1804 | 59.1% |
+| **total per forward** | **1.9965** | **100.0%** |
 
-That 6-thread profile run reported decode **449.2 tok/s**, prefill **501.5 tok/s**,
-TTFT **9.98 ms**, TPOT **2.23 ms/token**, e2e **150.23 ms**, total **459.3 tok/s**.
+That 6-thread profile run reported decode **497.1 tok/s**, prefill **502.5 tok/s**,
+TTFT **9.96 ms**, TPOT **2.01 ms/token**, e2e **136.71 ms**. Before the RoPE table,
+the same 6-thread phase measured rope 0.0194 ms/fwd (0.9%).
 
 **What this shows:** matmul-dominated phases (`qkv` + `wo` + `ffn` + `final`) account
 for ~98% of forward time; `final` (the 32000-wide logits matmul) alone is ~59%.
